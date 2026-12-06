@@ -1,0 +1,17 @@
+# 构建产物（只作为 Release 附件，不进仓库）
+dist/
+project/.build/
+project/.swiftpm/
+project/Resources/AppIcon.icns
+
+# 本机测试素材与原始截图（README 用的是 docs/screenshots 下的压缩版）
+samples/
+/screenshots/
+
+# 本地工作记录（含机器相关路径与内部笔记）
+.workbuddy/
+
+# 系统与编辑器文件
+.DS_Store
+*.xcuserstate
+project/.build-universal/
