@@ -28,6 +28,7 @@ final class MainWindowController: NSWindowController {
 
     private var sidebarWidth: NSLayoutConstraint!
     private var sidebarVisible = true
+    private var isCheckingUpdates = false
 
     // MARK: 初始化
 
@@ -93,6 +94,7 @@ final class MainWindowController: NSWindowController {
         emptyState.onOpenImage = { [weak self] in self?.openImagePanel() }
         emptyState.onOpenVideo = { [weak self] in self?.openVideoPanel() }
         emptyState.onSetDefault = { [weak self] in self?.setAsDefaultHandler() }
+        emptyState.onCheckUpdate = { [weak self] in self?.checkForUpdatesAction() }
 
         imageViewer.onRequestStep = { [weak self] delta in self?.step(delta) }
         videoViewer.onRequestStep = { [weak self] delta in self?.step(delta) }
@@ -561,6 +563,70 @@ final class MainWindowController: NSWindowController {
             self.sidebar.isHidden = true
             self.sidebarSeparator.isHidden = true
         })
+    }
+
+    // MARK: 检查更新
+
+    @objc func checkForUpdatesAction() {
+        guard !isCheckingUpdates else { return }
+        isCheckingUpdates = true
+        emptyState.setChecking(true)
+        toast.show("正在检查更新…", duration: 2.0)
+
+        UpdateChecker.check { [weak self] result in
+            guard let self else { return }
+            self.isCheckingUpdates = false
+            self.emptyState.setChecking(false)
+
+            switch result {
+            case .upToDate(let current):
+                self.toast.show("已是最新版本 \(current)", duration: 2.4)
+            case .available(let release):
+                self.presentUpdate(release)
+            case .failure(let message):
+                self.toast.show(message, duration: 3.2)
+            }
+        }
+    }
+
+    private func presentUpdate(_ release: UpdateRelease) {
+        let alert = NSAlert()
+        alert.messageText = "发现新版本 \(release.version)"
+        alert.informativeText = "当前版本 \(AppVersion.current)。\n\n" + updateSummary(release.notes)
+        alert.addButton(withTitle: "前往下载")
+        alert.addButton(withTitle: "稍后")
+
+        let openDownload: () -> Void = {
+            NSWorkspace.shared.open(release.downloadURL)
+        }
+
+        if let window {
+            alert.beginSheetModal(for: window) { response in
+                if response == .alertFirstButtonReturn { openDownload() }
+            }
+        } else if alert.runModal() == .alertFirstButtonReturn {
+            openDownload()
+        }
+    }
+
+    /// 把 Release 正文里的 Markdown 标记压平成一段适合弹窗的说明
+    private func updateSummary(_ notes: String) -> String {
+        let cleaned = notes
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .map { line -> String in
+                var text = line.trimmingCharacters(in: .whitespaces)
+                while text.hasPrefix("#") || text.hasPrefix("-") || text.hasPrefix("*") {
+                    text.removeFirst()
+                }
+                return text.trimmingCharacters(in: .whitespaces)
+            }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+
+        if cleaned.isEmpty { return "有新版本可用，可以从下载页获取。" }
+        if cleaned.count <= 260 { return cleaned }
+        return String(cleaned.prefix(260)) + "…"
     }
 
     // MARK: 默认打开方式

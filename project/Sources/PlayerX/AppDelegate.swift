@@ -79,6 +79,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let aboutItem = NSMenuItem(title: "关于 PlayerX", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         aboutItem.target = NSApp
         appMenu.addItem(aboutItem)
+
+        let updateItem = NSMenuItem(title: "检查更新…", action: #selector(MainWindowController.checkForUpdatesAction), keyEquivalent: "")
+        updateItem.target = controller
+        appMenu.addItem(updateItem)
+
         appMenu.addItem(.separator())
 
         let hideItem = NSMenuItem(title: "隐藏 PlayerX", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")

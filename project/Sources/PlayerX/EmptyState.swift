@@ -7,11 +7,14 @@ final class EmptyStateView: NSView {
     private let openImageButton = PillButton(title: "打开图片…", style: .primary, height: 32, fontSize: 12.5)
     private let openVideoButton = PillButton(title: "打开视频…", style: .secondary, height: 32, fontSize: 12.5)
     private let hintLabel = NSTextField(labelWithString: "JPG · PNG · GIF · HEIC · WebP · MP4 · MOV　支持多层文件夹")
+    private let versionLabel = NSTextField(labelWithString: "")
+    private let checkUpdateButton = PillButton(title: "检查更新", style: .ghost, height: 24, fontSize: 11)
     private let defaultButton = PillButton(title: "设为默认打开方式", style: .ghost, height: 24, fontSize: 11)
 
     var onOpenImage: (() -> Void)?
     var onOpenVideo: (() -> Void)?
     var onSetDefault: (() -> Void)?
+    var onCheckUpdate: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -58,6 +61,20 @@ final class EmptyStateView: NSView {
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(hintLabel)
 
+        versionLabel.font = PXFont.mono(11)
+        versionLabel.textColor = PXColor.textTertiary
+        versionLabel.stringValue = "版本号: \(AppVersion.current)"
+
+        checkUpdateButton.target = self
+        checkUpdateButton.action = #selector(checkUpdateTapped)
+
+        let versionRow = NSStackView(views: [versionLabel, checkUpdateButton])
+        versionRow.orientation = .horizontal
+        versionRow.spacing = 8
+        versionRow.alignment = .centerY
+        versionRow.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(versionRow)
+
         defaultButton.target = self
         defaultButton.action = #selector(setDefaultTapped)
         addSubview(defaultButton)
@@ -80,8 +97,11 @@ final class EmptyStateView: NSView {
             hintLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
             hintLabel.topAnchor.constraint(equalTo: buttons.bottomAnchor, constant: 18),
 
+            versionRow.centerXAnchor.constraint(equalTo: centerXAnchor),
+            versionRow.topAnchor.constraint(equalTo: hintLabel.bottomAnchor, constant: 10),
+
             defaultButton.centerXAnchor.constraint(equalTo: centerXAnchor),
-            defaultButton.topAnchor.constraint(equalTo: hintLabel.bottomAnchor, constant: 14)
+            defaultButton.topAnchor.constraint(equalTo: versionRow.bottomAnchor, constant: 6)
         ])
     }
 
@@ -92,9 +112,20 @@ final class EmptyStateView: NSView {
         case .video:
             titleLabel.stringValue = "还没有视频"
         }
+        versionLabel.stringValue = "版本号: \(AppVersion.current)"
+    }
+
+    /// 检查中的按钮状态（由外部在请求开始时置 true，结束时置 false）
+    func setChecking(_ checking: Bool) {
+        checkUpdateButton.title = checking ? "检查中…" : "检查更新"
+        checkUpdateButton.isEnabled = !checking
+        checkUpdateButton.alphaValue = checking ? 0.55 : 1
+        checkUpdateButton.invalidateIntrinsicContentSize()
+        checkUpdateButton.needsDisplay = true
     }
 
     @objc private func openImageTapped() { onOpenImage?() }
     @objc private func openVideoTapped() { onOpenVideo?() }
     @objc private func setDefaultTapped() { onSetDefault?() }
+    @objc private func checkUpdateTapped() { onCheckUpdate?() }
 }

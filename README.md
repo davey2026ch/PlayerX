@@ -7,7 +7,7 @@
 ## 安装
 
 1. 下载安装包：**[Gitee Releases](https://gitee.com/mrpu2020/playerx/releases/latest)** ｜ **[GitHub Releases](https://github.com/davey2026ch/PlayerX/releases/latest)**
-2. 打开 dmg（文件名形如 `PlayerX-1.4.1.dmg`），把 PlayerX 拖到「应用程序」
+2. 打开 dmg（文件名形如 `PlayerX-1.5.0.dmg`），把 PlayerX 拖到「应用程序」
 3. 首次打开如果被系统拦下：在 Finder 里右键 PlayerX →「打开」→ 再确认一次
 
 要求 macOS 13 及以上，Apple 芯片与 Intel 均可。
@@ -60,6 +60,12 @@
 - 「文件」菜单 →「设为默认的图片 / 视频打开方式」，或首页的「设为默认打开方式」按钮
 - 会把 JPG / PNG / GIF / HEIC / TIFF / BMP / WebP / MP4 / MOV / M4V 的打开方式指向 PlayerX
 - 想改回来：Finder 里右键任意图片 →「显示简介」→「打开方式」→ 选回「预览」，再点「全部更改」（视频同理，选回 QuickTime Player）
+
+### 版本与更新
+
+- 首页底部显示当前版本号，右侧就是「检查更新」
+- 点一下会读取 Gitee 发布页上的最新版本：已是最新会直接提示；有新版本会列出更新说明，点「前往下载」在浏览器打开安装包
+- 「PlayerX」菜单里也有「检查更新…」，看图看视频时同样可以用
 
 ## 用法
 
