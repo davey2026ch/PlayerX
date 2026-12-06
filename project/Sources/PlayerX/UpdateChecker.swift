@@ -161,3 +161,90 @@ final class UpdateChecker {
         return .upToDate(current: current)
     }
 }
+
+// MARK: - 下载安装包
+
+struct UpdateDownloadError: Error {
+    let message: String
+}
+
+final class UpdateDownloader: NSObject, URLSessionDownloadDelegate {
+    private var session: URLSession?
+    private var targetURL: URL?
+    private var progressHandler: ((Double) -> Void)?
+    private var completionHandler: ((Result<URL, UpdateDownloadError>) -> Void)?
+    private var finished = false
+
+    func download(
+        from url: URL,
+        progress: @escaping (Double) -> Void,
+        completion: @escaping (Result<URL, UpdateDownloadError>) -> Void
+    ) {
+        progressHandler = progress
+        completionHandler = completion
+
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PlayerXUpdate-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let target = folder.appendingPathComponent("PlayerX.dmg")
+        targetURL = target
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 300
+        configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        configuration.urlCache = nil
+
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        self.session = session
+        session.downloadTask(with: URLRequest(url: url)).resume()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        guard totalBytesExpectedToWrite > 0 else { return }
+        let ratio = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+        let handler = progressHandler
+        DispatchQueue.main.async { handler?(min(max(ratio, 0), 1)) }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard let targetURL else { return }
+        do {
+            try? FileManager.default.removeItem(at: targetURL)
+            try FileManager.default.moveItem(at: location, to: targetURL)
+        } catch {
+            finish(.failure(UpdateDownloadError(message: "保存安装包失败")))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            if (error as? URLError)?.code == .cancelled { return }
+            finish(.failure(UpdateDownloadError(message: "下载失败，请稍后再试")))
+            return
+        }
+        guard let targetURL, FileManager.default.fileExists(atPath: targetURL.path) else {
+            finish(.failure(UpdateDownloadError(message: "下载未完成，请稍后再试")))
+            return
+        }
+        finish(.success(targetURL))
+    }
+
+    private func finish(_ result: Result<URL, UpdateDownloadError>) {
+        guard !finished else { return }
+        finished = true
+        session?.finishTasksAndInvalidate()
+        session = nil
+        let handler = completionHandler
+        completionHandler = nil
+        progressHandler = nil
+        DispatchQueue.main.async { handler?(result) }
+    }
+}
+

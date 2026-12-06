@@ -29,6 +29,8 @@ final class MainWindowController: NSWindowController {
     private var sidebarWidth: NSLayoutConstraint!
     private var sidebarVisible = true
     private var isCheckingUpdates = false
+    private var isDownloadingUpdate = false
+    private let updateDownloader = UpdateDownloader()
 
     // MARK: 初始化
 
@@ -592,41 +594,254 @@ final class MainWindowController: NSWindowController {
     private func presentUpdate(_ release: UpdateRelease) {
         let alert = NSAlert()
         alert.messageText = "发现新版本 \(release.version)"
-        alert.informativeText = "当前版本 \(AppVersion.current)。\n\n" + updateSummary(release.notes)
-        alert.addButton(withTitle: "前往下载")
+        alert.informativeText = "当前版本 \(AppVersion.current)。点「立即更新」会自动下载并安装，完成后重新打开。"
+
+        let body = NSTextField(wrappingLabelWithString: updateSummary(release.notes))
+        body.font = NSFont.systemFont(ofSize: 11.5)
+        body.textColor = .secondaryLabelColor
+        body.preferredMaxLayoutWidth = 460
+        let bodyHeight = body.sizeThatFits(NSSize(width: 460, height: CGFloat.greatestFiniteMagnitude)).height
+        body.frame = NSRect(x: 0, y: 0, width: 460, height: ceil(bodyHeight) + 2)
+        alert.accessoryView = body
+
+        alert.addButton(withTitle: "立即更新")
         alert.addButton(withTitle: "稍后")
 
-        let openDownload: () -> Void = {
-            NSWorkspace.shared.open(release.downloadURL)
-        }
+        let start: () -> Void = { [weak self] in self?.startUpdate(release) }
 
         if let window {
             alert.beginSheetModal(for: window) { response in
-                if response == .alertFirstButtonReturn { openDownload() }
+                if response == .alertFirstButtonReturn { start() }
             }
         } else if alert.runModal() == .alertFirstButtonReturn {
-            openDownload()
+            start()
         }
     }
 
-    /// 把 Release 正文里的 Markdown 标记压平成一段适合弹窗的说明
-    private func updateSummary(_ notes: String) -> String {
-        let cleaned = notes
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: true)
-            .map { line -> String in
-                var text = line.trimmingCharacters(in: .whitespaces)
-                while text.hasPrefix("#") || text.hasPrefix("-") || text.hasPrefix("*") {
-                    text.removeFirst()
-                }
-                return text.trimmingCharacters(in: .whitespaces)
-            }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n")
+    /// 自动下载 → 校验 → 替换自身 → 重启
+    private func startUpdate(_ release: UpdateRelease) {
+        guard !isDownloadingUpdate else { return }
 
-        if cleaned.isEmpty { return "有新版本可用，可以从下载页获取。" }
-        if cleaned.count <= 260 { return cleaned }
-        return String(cleaned.prefix(260)) + "…"
+        let target = Bundle.main.bundlePath
+        let parent = (target as NSString).deletingLastPathComponent
+        let writable = FileManager.default.isWritableFile(atPath: parent)
+        guard writable, !target.hasPrefix("/Volumes/") else {
+            offerManualDownload(release, reason: "PlayerX 目前不在可写入的位置运行，无法自己替换。")
+            return
+        }
+
+        isDownloadingUpdate = true
+        toast.show("正在下载 \(release.version)…", duration: 600)
+
+        updateDownloader.download(from: release.downloadURL, progress: { [weak self] ratio in
+            self?.toast.show("正在下载 \(release.version)　\(Int(ratio * 100))%", duration: 600)
+        }, completion: { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let dmg):
+                self.installUpdate(dmg: dmg, release: release, target: target, parent: parent)
+            case .failure(let error):
+                self.isDownloadingUpdate = false
+                self.toast.show(error.message, duration: 3.5)
+            }
+        })
+    }
+
+    private func installUpdate(dmg: URL, release: UpdateRelease, target: String, parent: String) {
+        toast.show("正在校验 \(release.version)…", duration: 600)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+
+            func fail(_ message: String) {
+                _ = Self.run("/usr/bin/hdiutil", ["detach", mountPath, "-force", "-quiet"])
+                try? FileManager.default.removeItem(atPath: mountPath)
+                try? FileManager.default.removeItem(at: dmg)
+                DispatchQueue.main.async {
+                    self.isDownloadingUpdate = false
+                    self.toast.show(message, duration: 4.0)
+                }
+            }
+
+            let mountURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("PlayerXMount-\(UUID().uuidString)", isDirectory: true)
+            let mountPath = mountURL.path
+            try? FileManager.default.createDirectory(at: mountURL, withIntermediateDirectories: true)
+
+            guard Self.run("/usr/bin/hdiutil", ["attach", dmg.path, "-nobrowse", "-readonly", "-mountpoint", mountPath]) == 0 else {
+                return fail("无法打开下载的安装包")
+            }
+
+            let source = mountPath + "/PlayerX.app"
+            guard FileManager.default.fileExists(atPath: source) else {
+                return fail("安装包里没有找到 PlayerX")
+            }
+            guard Self.run("/usr/bin/codesign", ["--verify", "--strict", source]) == 0 else {
+                return fail("安装包签名校验未通过")
+            }
+            guard Self.bundleVersion(atPath: source) == release.version else {
+                return fail("安装包版本与下载信息不一致")
+            }
+
+            let token = UUID().uuidString.prefix(8)
+            let staging = parent + "/.PlayerX-update-\(token).app"
+            let backup = parent + "/.PlayerX-backup-\(token).app"
+            try? FileManager.default.removeItem(atPath: staging)
+
+            guard Self.run("/usr/bin/ditto", [source, staging]) == 0 else {
+                try? FileManager.default.removeItem(atPath: staging)
+                return fail("复制新版本失败")
+            }
+
+            // 同一卷内 rename，失败可回滚
+            try? FileManager.default.removeItem(atPath: backup)
+            guard Self.run("/bin/mv", [target, backup]) == 0 else {
+                try? FileManager.default.removeItem(atPath: staging)
+                return fail("替换旧版本失败，应用未改动")
+            }
+            guard Self.run("/bin/mv", [staging, target]) == 0 else {
+                _ = Self.run("/bin/mv", [backup, target])
+                try? FileManager.default.removeItem(atPath: staging)
+                return fail("替换新版本失败，已回滚")
+            }
+
+            _ = Self.run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", target])
+            _ = Self.run("/usr/bin/hdiutil", ["detach", mountPath, "-force", "-quiet"])
+            try? FileManager.default.removeItem(atPath: mountPath)
+            try? FileManager.default.removeItem(at: dmg)
+            try? FileManager.default.removeItem(atPath: backup)
+
+            DispatchQueue.main.async {
+                self.updateRelaunch(target: target, version: release.version)
+            }
+        }
+    }
+
+    /// 退出后由一个小脚本重新打开应用，避免刚替换完就启动不了
+    private func updateRelaunch(target: String, version: String) {
+        let scriptURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PlayerX-relaunch-\(UUID().uuidString).sh")
+        let script = """
+        #!/bin/sh
+        while /bin/kill -0 "$1" 2>/dev/null; do /bin/sleep 0.2; done
+        /usr/bin/open "$2"
+        /bin/rm -f "$0"
+        """
+        do {
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        } catch {
+            toast.show("已更新到 \(version)，请手动重新打开", duration: 4.0)
+            return
+        }
+
+        toast.show("已更新到 \(version)，正在重新打开…", duration: 3.0)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "nohup /bin/sh \(Self.shellQuote(scriptURL.path)) \(getpid()) \(Self.shellQuote(target)) >/dev/null 2>&1 &"]
+        do {
+            try process.run()
+        } catch {
+            toast.show("已更新到 \(version)，请手动重新打开", duration: 4.0)
+            return
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            NSApp.terminate(nil)
+        }
+    }
+
+    private func offerManualDownload(_ release: UpdateRelease, reason: String) {
+        let alert = NSAlert()
+        alert.messageText = "无法自动更新"
+        alert.informativeText = reason + "\n\n把 PlayerX 放进「应用程序」文件夹后就能自动更新，也可以现在下载安装包手动替换。\n\n当前位置：\n\(Bundle.main.bundlePath)"
+        alert.addButton(withTitle: "前往下载")
+        alert.addButton(withTitle: "取消")
+        let openPage: () -> Void = { NSWorkspace.shared.open(release.downloadURL) }
+        if let window {
+            alert.beginSheetModal(for: window) { response in
+                if response == .alertFirstButtonReturn { openPage() }
+            }
+        } else if alert.runModal() == .alertFirstButtonReturn {
+            openPage()
+        }
+    }
+
+    // MARK: 更新辅助
+
+    @discardableResult
+    private static func run(_ path: String, _ arguments: [String]) -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return -1
+        }
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
+    private static func bundleVersion(atPath path: String) -> String? {
+        let plistPath = path + "/Contents/Info.plist"
+        guard
+            let data = FileManager.default.contents(atPath: plistPath),
+            let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return nil }
+        return plist["CFBundleShortVersionString"] as? String
+    }
+
+    private static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// 把 Release 正文压成适合弹窗阅读的几行：去掉 Markdown 符号、下载信息与安装说明
+    private func updateSummary(_ notes: String) -> String {
+        var lines: [String] = []
+
+        for raw in notes.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false) {
+            var line = String(raw).trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { continue }
+            // 安装 / 系统要求往后的内容属于下载说明，弹窗里不重复
+            if line.hasPrefix("### 安装") || line.hasPrefix("### 系统要求") || line.hasPrefix("## 安装") { break }
+            // 下载地址由「前往下载」按钮负责
+            if line.hasPrefix("**下载**") || line.lowercased().hasPrefix("download") { continue }
+
+            if line.hasPrefix("#") {
+                line = line.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
+                if !lines.isEmpty { lines.append("") }
+                lines.append(line)
+                continue
+            }
+
+            line = line
+                .replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "`", with: "")
+            while let first = line.first, first == "-" || first == "*" || first == " " {
+                line.removeFirst()
+            }
+            line = line.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            lines.append(line)
+        }
+
+        while let first = lines.first, first.isEmpty { lines.removeFirst() }
+        while let last = lines.last, last.isEmpty { lines.removeLast() }
+
+        guard !lines.isEmpty else { return "有新版本可用，可以从下载页获取。" }
+        let kept = Array(lines.prefix(12))
+        let truncated = lines.count > kept.count
+        var text = kept.joined(separator: "\n")
+        if text.count > 500 {
+            text = String(text.prefix(500)) + "…"
+        } else if truncated {
+            text += "\n…"
+        }
+        return text + "\n\n完整说明见 Gitee 发布页"
     }
 
     // MARK: 默认打开方式
