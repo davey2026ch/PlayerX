@@ -1,11 +1,12 @@
 import AppKit
 import UniformTypeIdentifiers
 
-/// 把 PlayerX 注册为系统默认的图片 / 视频打开方式
+/// 把 PlayerX 注册为系统默认的图片 / 视频 / 音频打开方式
 enum DefaultHandler {
     /// 具体格式在前，umbrella 类型兜底，保证未知的图片/视频类型也交给 PlayerX
     static let types: [UTType] = [
         .jpeg, .png, .gif, .heic, .heif, .tiff, .bmp, .webP,
+        .mp3, .wav,
         .mpeg4Movie, .quickTimeMovie, .movie
     ]
 
@@ -59,7 +60,7 @@ enum DefaultHandler {
     }
 
     static func summaryLine() -> String {
-        let samples: [UTType] = [.jpeg, .png, .gif, .heic, .mpeg4Movie]
+        let samples: [UTType] = [.jpeg, .png, .gif, .heic, .mp3, .wav, .mpeg4Movie]
         return samples.map { type in
             let ext = type.preferredFilenameExtension ?? type.identifier
             let handler = NSWorkspace.shared.urlForApplication(toOpen: type)?

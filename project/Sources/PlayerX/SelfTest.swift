@@ -7,17 +7,19 @@ final class SelfTest {
     private let photosDir: URL
     private let mixedDir: URL
     private let videosDir: URL
+    private let audioDir: URL?
     private let longVideo: URL?
     private var markTime: Double = 0
     private var fixtureDir: URL?
     private var fixtureFiles: [URL] = []
     private var queue: [(name: String, delay: TimeInterval, block: () -> Void)] = []
 
-    init(controller: MainWindowController, photos: URL, mixed: URL, videos: URL, long: URL?, out: URL) {
+    init(controller: MainWindowController, photos: URL, mixed: URL, videos: URL, audio: URL?, long: URL?, out: URL) {
         self.controller = controller
         self.photosDir = photos
         self.mixedDir = mixed
         self.videosDir = videos
+        self.audioDir = audio
         self.longVideo = long
         self.outDir = out
     }
@@ -28,6 +30,7 @@ final class SelfTest {
             return false
         }
         let videos = env["PLAYERX_SELFTEST_VIDEOS"] ?? mixed
+        let audio = env["PLAYERX_SELFTEST_AUDIO"].map { URL(fileURLWithPath: $0) }
         let long = env["PLAYERX_SELFTEST_LONG"].map { URL(fileURLWithPath: $0) }
         let out = URL(fileURLWithPath: env["PLAYERX_SELFTEST_OUT"] ?? NSTemporaryDirectory())
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -36,6 +39,7 @@ final class SelfTest {
             photos: URL(fileURLWithPath: photos),
             mixed: URL(fileURLWithPath: mixed),
             videos: URL(fileURLWithPath: videos),
+            audio: audio,
             long: long,
             out: out
         )
@@ -132,6 +136,53 @@ final class SelfTest {
             self.snapshot("07-视频.png")
         }))
 
+        queue.append(("菜单审计：不应再有「播放 / 暂停」命令", 0.2, {
+            let titles = NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] }.map(\.title).filter { !$0.isEmpty } ?? []
+            print("SELFTEST menu-audit: hasPlayPause=\(titles.contains { $0.contains("播放 / 暂停") }) items=\(titles)")
+        }))
+
+        queue.append(("鼠标点击画面中心：不应暂停 / 继续", 0.3, {
+            self.ensurePlaying()
+            print("SELFTEST stage-click: \(self.controller.debugVideoViewer.debugClickStageCenter())")
+            print("SELFTEST stage-click-state: \(self.controller.debugVideoViewer.debugInfo)")
+        }))
+
+        queue.append(("点过画面后按空格：仍应能暂停", 0.3, {
+            let responder = self.controller.window?.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
+            let handled = self.sendKey(49)
+            print("SELFTEST space-after-stage: handled=\(handled) responder=\(responder) isPlaying=\(self.controller.debugVideoViewer.isPlaying) \(self.controller.debugVideoViewer.debugInfo)")
+        }))
+
+        queue.append(("再按空格：应恢复播放", 0.3, {
+            _ = self.sendKey(49)
+            self.markTime = self.controller.debugVideoViewer.debugCurrentTime
+        }))
+
+        queue.append(("检查：恢复后时间在前进（确实在播放）", 0.9, {
+            let after = self.controller.debugVideoViewer.debugCurrentTime
+            print("SELFTEST space-resume: isPlaying=\(self.controller.debugVideoViewer.isPlaying) advanced=\(after > self.markTime) from=\(String(format: "%.2f", self.markTime)) to=\(String(format: "%.2f", after)) \(self.controller.debugVideoViewer.debugInfo)")
+        }))
+
+        queue.append(("点击播放按钮：应暂停；再点一次：应继续", 0.5, {
+            print("SELFTEST playbutton-click-1: \(self.controller.debugVideoViewer.debugClickPlayButton())")
+            print("SELFTEST playbutton-click-2: \(self.controller.debugVideoViewer.debugClickPlayButton())")
+        }))
+
+        queue.append(("检查：点两次按钮后回到播放中", 0.8, {
+            print("SELFTEST playbutton-click-check: isPlaying=\(self.controller.debugVideoViewer.isPlaying) \(self.controller.debugVideoViewer.debugInfo)")
+        }))
+
+        queue.append(("暂停后点画面：不应恢复播放", 1.0, {
+            if self.controller.debugVideoViewer.isPlaying {
+                self.controller.togglePlaybackAction()
+            }
+            print("SELFTEST stage-click-paused: \(self.controller.debugVideoViewer.debugClickStageCenter())")
+            // 回到播放，保持后续步骤的前提
+            if !self.controller.debugVideoViewer.isPlaying {
+                self.controller.togglePlaybackAction()
+            }
+        }))
+
         queue.append(("空格暂停/继续 + 倍速 + 快退", 0.7, {
             self.controller.togglePlaybackAction()
             print("SELFTEST paused: \(self.controller.debugVideoViewer.debugInfo)")
@@ -179,6 +230,30 @@ final class SelfTest {
             }
             self.controller.debugSetMode(.video)
             print("SELFTEST long-open: \(self.controller.debugSummary) order=\(self.controller.debugListOrder)")
+        }))
+
+        queue.append(("Ctrl + 滚轮放大画面（不按 Ctrl 应无效，光标在画面外应无效）", 0.5, {
+            let viewer = self.controller.debugVideoViewer
+            print("SELFTEST zoom-before: \(viewer.debugZoomInfo)")
+            let noControl = viewer.debugScrollWheelZoom(delta: 8, control: false)
+            print("SELFTEST zoom-no-control: applied=\(noControl) \(viewer.debugZoomInfo)")
+            let outside = viewer.debugScrollWheelZoomOutside(delta: 8)
+            print("SELFTEST zoom-outside: applied=\(outside) \(viewer.debugZoomInfo)")
+            for _ in 0..<4 { _ = viewer.debugScrollWheelZoom(delta: 8, control: true, anchorFraction: CGPoint(x: 0.35, y: 0.45)) }
+            print("SELFTEST zoom-in: \(viewer.debugZoomInfo)")
+        }))
+
+        queue.append(("截图：Ctrl + 滚轮放大后的画面", 0.4, {
+            self.snapshot("12a-视频画面放大.png")
+        }))
+
+        queue.append(("Ctrl + 滚轮缩小 / ⌘0 复位画面", 0.5, {
+            let viewer = self.controller.debugVideoViewer
+            for _ in 0..<3 { _ = viewer.debugScrollWheelZoom(delta: -8, control: true, anchorFraction: CGPoint(x: 0.7, y: 0.3)) }
+            print("SELFTEST zoom-out: \(viewer.debugZoomInfo)")
+            self.controller.zoomToFitAction()
+            print("SELFTEST zoom-reset: \(viewer.debugZoomInfo)")
+            self.snapshot("12b-视频画面复位.png")
         }))
 
         queue.append(("播放中按 →：应是 10 秒", 0.8, {
@@ -391,6 +466,16 @@ final class SelfTest {
             print("SELFTEST unmuted: \(self.controller.debugVideoViewer.debugInfo)")
         }))
 
+        queue.append(("键盘 ↑ / ↓ 调音量（不改倍速）", 0.6, {
+            self.controller.debugVideoViewer.debugSetVolume(0.5)
+            let rateBefore = self.controller.debugVideoViewer.debugInfo
+            let up1 = self.sendKey(126)
+            let up2 = self.sendKey(126)
+            let down = self.sendKey(125)
+            print("SELFTEST volume-keys: handled=\(up1)/\(up2)/\(down) before=[\(rateBefore)] after=[\(self.controller.debugVideoViewer.debugInfo)]")
+            self.snapshot("17b-音量键盘调节.png")
+        }))
+
         queue.append(("鼠标点击 4 个播放顺序图标", 0.5, {
             for index in [0, 1, 3, 2] {
                 self.controller.debugVideoViewer.debugClickRepeatSegment(index)
@@ -420,6 +505,117 @@ final class SelfTest {
 
         queue.append(("截图：最小窗口", 0.5, {
             self.snapshot("11-最小窗口.png")
+        }))
+
+        // MARK: MP3 音频
+
+        queue.append(("打开音频文件夹（MP3）", 2.0, {
+            guard let audioDir = self.audioDir else {
+                print("SELFTEST audio: skipped (no PLAYERX_SELFTEST_AUDIO)")
+                return
+            }
+            self.controller.debugOpen([audioDir])
+            self.controller.debugSetMode(.audio)
+            print("SELFTEST audio-open: \(self.controller.debugSummary) order=\(self.controller.debugListOrder) selection=\(self.controller.debugSidebarSelection)")
+        }))
+
+        queue.append(("截图：MP3 音频播放中", 0.6, {
+            let viewer = self.controller.debugVideoViewer
+            print("SELFTEST audio-playing: info=[\(viewer.debugInfo)] zoom=[\(viewer.debugZoomInfo)] isPlaying=\(viewer.isPlaying)")
+            self.snapshot("23-音频播放.png")
+        }))
+
+        queue.append(("音频：点画面不暂停", 0.5, {
+            guard self.audioDir != nil else { return }
+            let viewer = self.controller.debugVideoViewer
+            self.ensurePlaying()
+            print("SELFTEST audio-stage-click: \(viewer.debugClickStageCenter()) isPlaying=\(viewer.isPlaying)")
+        }))
+
+        queue.append(("音频：空格暂停（截图按钮应隐藏）", 0.6, {
+            guard self.audioDir != nil else { return }
+            let viewer = self.controller.debugVideoViewer
+            _ = self.sendKey(49)
+            print("SELFTEST audio-paused: isPlaying=\(viewer.isPlaying) \(viewer.debugInfo) shot=[\(viewer.debugScreenshotButtonInfo)]")
+            self.snapshot("24-音频暂停.png")
+        }))
+
+        queue.append(("音频：再按空格继续播放", 0.5, {
+            guard self.audioDir != nil else { return }
+            _ = self.sendKey(49)
+            print("SELFTEST audio-resume-sent: isPlaying=\(self.controller.debugVideoViewer.isPlaying) \(self.controller.debugVideoViewer.debugInfo)")
+        }))
+
+        queue.append(("检查：音频恢复播放且时间前进", 0.8, {
+            guard self.audioDir != nil else { return }
+            let viewer = self.controller.debugVideoViewer
+            print("SELFTEST audio-resumed: isPlaying=\(viewer.isPlaying) current=\(String(format: "%.2f", viewer.debugCurrentTime)) \(viewer.debugInfo)")
+        }))
+
+        queue.append(("音频：↑ / ↓ 调音量（不改倍速）", 0.6, {
+            guard self.audioDir != nil else { return }
+            let viewer = self.controller.debugVideoViewer
+            viewer.debugSetVolume(0.5)
+            let before = viewer.debugInfo
+            let up = self.sendKey(126)
+            let down1 = self.sendKey(125)
+            let down2 = self.sendKey(125)
+            print("SELFTEST audio-volume-keys: handled=\(up)/\(down1)/\(down2) before=[\(before)] after=[\(viewer.debugInfo)]")
+            viewer.debugSetVolume(0.8)
+        }))
+
+        queue.append(("切到较长的第二首（19 秒）", 1.6, {
+            guard self.audioDir != nil else { return }
+            self.controller.debugSelect(index: 1)
+            print("SELFTEST audio-second: \(self.controller.debugSummary) \(self.controller.debugVideoViewer.debugInfo)")
+        }))
+
+        queue.append(("音频：→ 快进 10 秒", 0.9, {
+            guard self.audioDir != nil else { return }
+            let viewer = self.controller.debugVideoViewer
+            self.markTime = viewer.debugCurrentTime
+            let right = self.sendKey(124)
+            print("SELFTEST audio-seek-right: handled=\(right) from=\(String(format: "%.2f", self.markTime)) immediate=\(String(format: "%.2f", viewer.debugCurrentTime))")
+        }))
+
+        queue.append(("检查：音频快进了约 10 秒（不是逐帧）", 0.6, {
+            guard self.audioDir != nil else { return }
+            let viewer = self.controller.debugVideoViewer
+            let after = viewer.debugCurrentTime
+            print("SELFTEST audio-seek-right-check: delta=\(String(format: "%.2f", after - self.markTime)) from=\(String(format: "%.2f", self.markTime)) to=\(String(format: "%.2f", after)) info=[\(viewer.debugInfo)]")
+            self.markTime = after
+            _ = self.sendKey(123)
+        }))
+
+        queue.append(("检查：音频 ← 快退约 10 秒", 0.7, {
+            guard self.audioDir != nil else { return }
+            let viewer = self.controller.debugVideoViewer
+            let after = viewer.debugCurrentTime
+            print("SELFTEST audio-seek-left-check: delta=\(String(format: "%.2f", after - self.markTime)) from=\(String(format: "%.2f", self.markTime)) to=\(String(format: "%.2f", after)) info=[\(viewer.debugInfo)]")
+        }))
+
+        queue.append(("切到 WAV 音频", 1.6, {
+            guard self.audioDir != nil else { return }
+            self.controller.debugSelectExtension("wav")
+            self.ensurePlaying()
+            print("SELFTEST wav-open: \(self.controller.debugSummary) order=\(self.controller.debugListOrder) info=[\(self.controller.debugVideoViewer.debugInfo)] zoom=[\(self.controller.debugVideoViewer.debugZoomInfo)]")
+            self.snapshot("25-WAV音频.png")
+        }))
+
+        queue.append(("WAV：空格暂停，再按空格继续", 0.7, {
+            guard self.audioDir != nil else { return }
+            let viewer = self.controller.debugVideoViewer
+            _ = self.sendKey(49)
+            print("SELFTEST wav-paused: isPlaying=\(viewer.isPlaying) shot=[\(viewer.debugScreenshotButtonInfo)]")
+            self.markTime = viewer.debugCurrentTime
+            _ = self.sendKey(49)
+        }))
+
+        queue.append(("检查：WAV 恢复播放且时间前进", 0.9, {
+            guard self.audioDir != nil else { return }
+            let viewer = self.controller.debugVideoViewer
+            let after = viewer.debugCurrentTime
+            print("SELFTEST wav-resumed: isPlaying=\(viewer.isPlaying) advanced=\(after > self.markTime) from=\(String(format: "%.2f", self.markTime)) to=\(String(format: "%.2f", after)) info=[\(viewer.debugInfo)]")
         }))
 
         // MARK: 右键菜单：移除列表 / 移到垃圾篓

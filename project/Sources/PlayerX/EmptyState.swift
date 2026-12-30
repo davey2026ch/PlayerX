@@ -3,16 +3,18 @@ import AppKit
 final class EmptyStateView: NSView {
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "PlayerX")
-    private let subtitleLabel = NSTextField(labelWithString: "拖入图片、视频或整个文件夹，自动分成两个列表")
+    private let subtitleLabel = NSTextField(labelWithString: "拖入图片、视频、音频或整个文件夹，自动分成三个列表")
     private let openImageButton = PillButton(title: "打开图片…", style: .primary, height: 32, fontSize: 12.5)
     private let openVideoButton = PillButton(title: "打开视频…", style: .secondary, height: 32, fontSize: 12.5)
-    private let hintLabel = NSTextField(labelWithString: "JPG · PNG · GIF · HEIC · WebP · MP4 · MOV　支持多层文件夹")
+    private let openAudioButton = PillButton(title: "打开音频…", style: .secondary, height: 32, fontSize: 12.5)
+    private let hintLabel = NSTextField(labelWithString: "JPG · PNG · GIF · HEIC · WebP · MP4 · MOV · MP3 · WAV　支持多层文件夹")
     private let versionLabel = NSTextField(labelWithString: "")
     private let checkUpdateButton = PillButton(title: "检查更新", style: .ghost, height: 24, fontSize: 11)
     private let defaultButton = PillButton(title: "设为默认打开方式", style: .ghost, height: 24, fontSize: 11)
 
     var onOpenImage: (() -> Void)?
     var onOpenVideo: (() -> Void)?
+    var onOpenAudio: (() -> Void)?
     var onSetDefault: (() -> Void)?
     var onCheckUpdate: (() -> Void)?
 
@@ -48,8 +50,10 @@ final class EmptyStateView: NSView {
         openImageButton.action = #selector(openImageTapped)
         openVideoButton.target = self
         openVideoButton.action = #selector(openVideoTapped)
+        openAudioButton.target = self
+        openAudioButton.action = #selector(openAudioTapped)
 
-        let buttons = NSStackView(views: [openImageButton, openVideoButton])
+        let buttons = NSStackView(views: [openImageButton, openVideoButton, openAudioButton])
         buttons.orientation = .horizontal
         buttons.spacing = 10
         buttons.translatesAutoresizingMaskIntoConstraints = false
@@ -111,6 +115,8 @@ final class EmptyStateView: NSView {
             titleLabel.stringValue = "还没有图片"
         case .video:
             titleLabel.stringValue = "还没有视频"
+        case .audio:
+            titleLabel.stringValue = "还没有音频"
         }
         versionLabel.stringValue = "版本号: \(AppVersion.current)"
     }
@@ -126,6 +132,7 @@ final class EmptyStateView: NSView {
 
     @objc private func openImageTapped() { onOpenImage?() }
     @objc private func openVideoTapped() { onOpenVideo?() }
+    @objc private func openAudioTapped() { onOpenAudio?() }
     @objc private func setDefaultTapped() { onSetDefault?() }
     @objc private func checkUpdateTapped() { onCheckUpdate?() }
 }

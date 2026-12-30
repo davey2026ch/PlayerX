@@ -329,6 +329,57 @@ final class FramePreviewView: NSView {
     }
 }
 
+// MARK: - 音频封面（播放 MP3 / WAV 时画面中央的图标）
+
+final class AudioArtworkView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 只做展示，不拦截鼠标：点在封面上等同于点在画面区
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let side = min(bounds.width, bounds.height)
+        guard side > 0 else { return }
+
+        // 外圈柔光
+        let outer = NSRect(
+            x: bounds.midX - side / 2,
+            y: bounds.midY - side / 2,
+            width: side,
+            height: side
+        ).insetBy(dx: 1, dy: 1)
+        PXColor.accent.withAlphaComponent(0.10).setFill()
+        NSBezierPath(ovalIn: outer).fill()
+        let ring = NSBezierPath(ovalIn: outer)
+        PXColor.accent.withAlphaComponent(0.45).setStroke()
+        ring.lineWidth = 1
+        ring.stroke()
+
+        // 内圈圆盘
+        let inner = outer.insetBy(dx: side * 0.17, dy: side * 0.17)
+        PXColor.accent.withAlphaComponent(0.20).setFill()
+        NSBezierPath(ovalIn: inner).fill()
+
+        // 音符
+        let configuration = NSImage.SymbolConfiguration(pointSize: side * 0.34, weight: .medium)
+        guard let note = NSImage(systemSymbolName: "music.note", accessibilityDescription: "音频")?
+            .withSymbolConfiguration(configuration)?
+            .tinted(with: .white) else { return }
+        let noteSize = note.size
+        note.draw(in: NSRect(
+            x: bounds.midX - noteSize.width / 2,
+            y: bounds.midY - noteSize.height / 2,
+            width: noteSize.width,
+            height: noteSize.height
+        ))
+    }
+}
+
 // MARK: - 视频播放视图
 
 final class VideoPlayerView: NSView {
@@ -349,8 +400,10 @@ final class VideoPlayerView: NSView {
     /// 暂停时才出现的截图按钮
     private let screenshotButton = CircleButton(symbol: "camera.fill", tooltip: "截取当前画面（存到 下载/PlayerX）", diameter: 26, target: nil, action: nil)
     private let titleLabel = NSTextField(labelWithString: "")
+    private let audioArtwork = AudioArtworkView()
+    private let audioCaption = NSTextField(labelWithString: "")
     private let hud = FlashLabel(fontSize: 20)
-    private let hint = NSTextField(labelWithString: "空格 播放 / 暂停　←→ 播放时快退快进 10 秒（暂停时逐帧）　↑↓ 倍速")
+    private let hint = NSTextField(labelWithString: "空格 播放 / 暂停　←→ 快退快进 10 秒（暂停时逐帧）　↑↓ 音量　Ctrl+滚轮 缩放画面")
     /// 悬停进度条时浮出的帧预览
     private let preview = FramePreviewView()
 
@@ -382,6 +435,14 @@ final class VideoPlayerView: NSView {
     private var volume: Float = 1.0
     private var lastAudibleVolume: Float = 1.0
     private var isMuted = false
+
+    /// 画面缩放：1.0 为默认的适应窗口；Ctrl + 滚轮 / ⌘+ / ⌘- 调整，⌘0 复位
+    private var videoZoom: CGFloat = 1.0
+    private var videoZoomOffset: CGPoint = .zero
+    static let minVideoZoom: CGFloat = 0.5
+    static let maxVideoZoom: CGFloat = 5.0
+    /// 按一次 ↑ / ↓ 音量变化的步长
+    static let volumeStep: Float = 0.05
 
     var onRequestStep: ((Int) -> Void)?
     var onToggleSidebar: (() -> Void)?
@@ -421,6 +482,7 @@ final class VideoPlayerView: NSView {
 
         videoContainer.wantsLayer = true
         videoContainer.layer?.backgroundColor = NSColor.black.cgColor
+        videoContainer.layer?.masksToBounds = true
         videoContainer.translatesAutoresizingMaskIntoConstraints = false
         addSubview(videoContainer)
 
@@ -428,9 +490,7 @@ final class VideoPlayerView: NSView {
         playerLayer.videoGravity = .resizeAspect
         playerLayer.backgroundColor = NSColor.black.cgColor
         videoContainer.layer?.addSublayer(playerLayer)
-
-        let click = NSClickGestureRecognizer(target: self, action: #selector(videoTapped))
-        videoContainer.addGestureRecognizer(click)
+        // 画面区不接手任何鼠标手势：点画面不会暂停/继续，只有播放按钮与空格键负责切换
 
         bar.wantsLayer = true
         bar.layer?.backgroundColor = PXColor.panel.cgColor
@@ -462,7 +522,7 @@ final class VideoPlayerView: NSView {
         // 鼠标悬停 / 拖动进度条时，浮出对应时间点的画面帧
         progress.onHoverLocation = { [weak self] fraction in
             guard let self else { return }
-            if let fraction {
+            if let fraction, self.currentItem?.kind == .video {
                 self.showPreview(at: fraction)
             } else {
                 self.hidePreview()
@@ -530,6 +590,15 @@ final class VideoPlayerView: NSView {
 
         videoContainer.addSubview(titleLabel)
 
+        audioArtwork.isHidden = true
+        videoContainer.addSubview(audioArtwork)
+        audioCaption.font = PXFont.regular(12)
+        audioCaption.textColor = PXColor.textSecondary
+        audioCaption.alignment = .center
+        audioCaption.translatesAutoresizingMaskIntoConstraints = false
+        audioCaption.isHidden = true
+        videoContainer.addSubview(audioCaption)
+
         NSLayoutConstraint.activate([
             videoContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             videoContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -551,7 +620,14 @@ final class VideoPlayerView: NSView {
             progress.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
 
             titleLabel.leadingAnchor.constraint(equalTo: videoContainer.leadingAnchor, constant: 18),
-            titleLabel.bottomAnchor.constraint(equalTo: videoContainer.bottomAnchor, constant: -14)
+            titleLabel.bottomAnchor.constraint(equalTo: videoContainer.bottomAnchor, constant: -14),
+
+            audioArtwork.centerXAnchor.constraint(equalTo: videoContainer.centerXAnchor),
+            audioArtwork.centerYAnchor.constraint(equalTo: videoContainer.centerYAnchor, constant: -8),
+            audioArtwork.widthAnchor.constraint(equalToConstant: 112),
+            audioArtwork.heightAnchor.constraint(equalToConstant: 112),
+            audioCaption.centerXAnchor.constraint(equalTo: videoContainer.centerXAnchor),
+            audioCaption.topAnchor.constraint(equalTo: audioArtwork.bottomAnchor, constant: 14)
         ])
 
         addSubview(hud)
@@ -581,11 +657,96 @@ final class VideoPlayerView: NSView {
 
     override func layout() {
         super.layout()
+        applyVideoZoomGeometry()
+        if !preview.isHidden { positionPreview(at: previewFraction) }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 6
+        if handleVideoZoomScroll(delta: delta, modifiers: event.modifierFlags, locationInWindow: event.locationInWindow) {
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+
+    // MARK: 画面缩放（Ctrl + 滚轮）
+
+    /// 返回 true 表示这次滚轮事件已用于缩放画面
+    @discardableResult
+    private func handleVideoZoomScroll(delta: CGFloat, modifiers: NSEvent.ModifierFlags, locationInWindow: NSPoint) -> Bool {
+        guard modifiers.contains(.control), currentItem?.kind == .video, hasItem, abs(delta) > 0.0001 else { return false }
+        let point = videoContainer.convert(locationInWindow, from: nil)
+        guard videoContainer.bounds.contains(point) else { return false }
+        let clampedDelta = max(-30, min(30, delta))
+        let factor = exp(clampedDelta * 0.012)
+        return applyVideoZoom(videoZoom * factor, anchor: point, showHUD: true)
+    }
+
+    /// 以 anchor（画面区坐标）为中心缩放到 newZoom；anchor 为 nil 时以画面中心缩放
+    @discardableResult
+    private func applyVideoZoom(_ newZoom: CGFloat, anchor: NSPoint?, showHUD: Bool) -> Bool {
+        guard currentItem?.kind == .video, hasItem else { return false }
+        let size = videoContainer.bounds.size
+        guard size.width > 0, size.height > 0 else { return false }
+        let clamped = min(max(newZoom, Self.minVideoZoom), Self.maxVideoZoom)
+        guard abs(clamped - videoZoom) > 0.0005 else { return false }
+
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let focus = anchor ?? center
+        let ratio = clamped / videoZoom
+        if clamped <= 1.0001 {
+            videoZoomOffset = .zero
+        } else {
+            let relX = focus.x - center.x
+            let relY = focus.y - center.y
+            videoZoomOffset = CGPoint(
+                x: relX * (1 - ratio) + ratio * videoZoomOffset.x,
+                y: relY * (1 - ratio) + ratio * videoZoomOffset.y
+            )
+        }
+        videoZoom = clamped
+        applyVideoZoomGeometry()
+        if showHUD {
+            hud.show("画面缩放 \(Int((clamped * 100).rounded()))%", duration: 0.8)
+        }
+        return true
+    }
+
+    /// 用 layer 的缩放变换显示画面：视频本身仍按比例居中，整体再放大 / 缩小并裁剪在画面区内
+    private func applyVideoZoomGeometry() {
+        let size = videoContainer.bounds.size
+        guard size.width > 0, size.height > 0 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        playerLayer.frame = videoContainer.bounds
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        playerLayer.bounds = CGRect(origin: .zero, size: size)
+        playerLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        if videoZoom <= 1.0001 {
+            videoZoomOffset = .zero
+        } else {
+            // 放大后画面必须始终盖满画面区，不允许拖出黑边
+            let maxOffsetX = size.width * (videoZoom - 1) / 2
+            let maxOffsetY = size.height * (videoZoom - 1) / 2
+            videoZoomOffset.x = min(max(videoZoomOffset.x, -maxOffsetX), maxOffsetX)
+            videoZoomOffset.y = min(max(videoZoomOffset.y, -maxOffsetY), maxOffsetY)
+        }
+        playerLayer.position = CGPoint(x: center.x + videoZoomOffset.x, y: center.y + videoZoomOffset.y)
+        playerLayer.transform = CATransform3DMakeScale(videoZoom, videoZoom, 1)
         CATransaction.commit()
-        if !preview.isHidden { positionPreview(at: previewFraction) }
+    }
+
+    /// 恢复画面到适应窗口（100%）
+    func resetVideoZoom() {
+        guard hasItem, currentItem?.kind == .video else { return }
+        videoZoom = 1.0
+        videoZoomOffset = .zero
+        applyVideoZoomGeometry()
+        hud.show("画面缩放 100%", duration: 0.9)
+    }
+
+    func zoomVideo(by factor: CGFloat) {
+        guard hasItem, currentItem?.kind == .video else { return }
+        applyVideoZoom(videoZoom * factor, anchor: nil, showHUD: true)
     }
 
     // MARK: 对外接口
@@ -598,6 +759,15 @@ final class VideoPlayerView: NSView {
         progress.value = 0
         timeLabel.stringValue = "00:00 / 00:00"
 
+        // 换片时画面缩放回到默认
+        videoZoom = 1.0
+        videoZoomOffset = .zero
+        let isAudio = item.kind == .audio
+        audioArtwork.isHidden = !isAudio
+        audioCaption.isHidden = !isAudio
+        audioCaption.stringValue = isAudio ? "\(item.kindText) 音频" : ""
+        applyVideoZoomGeometry()
+
         let playerItem = AVPlayerItem(url: item.url)
         player.replaceCurrentItem(with: playerItem)
         player.actionAtItemEnd = .pause
@@ -607,8 +777,12 @@ final class VideoPlayerView: NSView {
         hint.isHidden = false
         hud.hide(animated: false)
         watchEnd(of: playerItem)
-        preparePreview(for: item.url)
-        loadFrameDuration(for: item.url)
+        preparePreview(for: item)
+        if isAudio {
+            frameDurationTask?.cancel()
+        } else {
+            loadFrameDuration(for: item.url)
+        }
         updateScreenshotButton()
 
         DispatchQueue.main.async { [weak self] in
@@ -811,7 +985,9 @@ final class VideoPlayerView: NSView {
 
     /// 只有暂停 / 播完时才露出截图按钮
     private func updateScreenshotButton() {
-        let shouldShow = player.currentItem != nil && player.timeControlStatus == .paused
+        let shouldShow = player.currentItem != nil
+            && player.timeControlStatus == .paused
+            && currentItem?.kind == .video
         screenshotButton.isHidden = !shouldShow
     }
 
@@ -820,6 +996,10 @@ final class VideoPlayerView: NSView {
     }
 
     private func captureCurrentFrame() {
+        guard currentItem?.kind == .video else {
+            hud.show("音频文件没有画面可截取", duration: 2.0)
+            return
+        }
         guard let item = player.currentItem else { return }
         let time = player.currentTime()
         hud.show("正在截取画面…", duration: 1.2)
@@ -888,7 +1068,7 @@ final class VideoPlayerView: NSView {
 
     // MARK: 进度条帧预览
 
-    private func preparePreview(for url: URL) {
+    private func preparePreview(for item: MediaItem) {
         previewGenerator?.cancelAllCGImageGeneration()
         previewThrottleWorkItem?.cancel()
         previewThrottleWorkItem = nil
@@ -901,7 +1081,13 @@ final class VideoPlayerView: NSView {
         preview.image = nil
         hidePreview()
 
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        // 音频没有画面帧，进度条不需要预览
+        guard item.kind == .video else {
+            previewGenerator = nil
+            return
+        }
+
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: item.url))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 360, height: 360)
         generator.requestedTimeToleranceBefore = CMTime(seconds: 0.06, preferredTimescale: 600)
@@ -910,7 +1096,7 @@ final class VideoPlayerView: NSView {
     }
 
     private func showPreview(at fraction: CGFloat) {
-        guard hasItem, duration > 0 else { return }
+        guard hasItem, currentItem?.kind == .video, duration > 0 else { return }
         previewFraction = min(max(fraction, 0), 1)
         let seconds = min(max(Double(previewFraction) * duration, 0), max(duration - 0.02, 0))
         preview.timeText = "\(formatTime(seconds)) / \(formatTime(duration))"
@@ -1003,6 +1189,15 @@ final class VideoPlayerView: NSView {
     }
 
     // MARK: 音量
+
+    /// 键盘 ↑ / ↓ 调音量（每次 5%）；静音状态下按 ↑ 会先恢复到上次听到的音量
+    func adjustVolume(by delta: Float) {
+        guard hasItem else { return }
+        var base = isMuted ? lastAudibleVolume : volume
+        if isMuted && base <= 0.001 { base = 0 }
+        let target = min(max(base + delta, 0), 1)
+        applyVolume(target, fromSlider: true)
+    }
 
     private func applyVolume(_ newValue: Float, fromSlider: Bool) {
         volume = min(max(newValue, 0), 1)
@@ -1157,7 +1352,6 @@ final class VideoPlayerView: NSView {
 
     @objc private func goPrevious() { onRequestStep?(-1) }
     @objc private func goNext() { onRequestStep?(1) }
-    @objc private func videoTapped() { togglePlay() }
 
     @objc private func showSpeedMenu() {
         let menu = NSMenu()
@@ -1168,11 +1362,6 @@ final class VideoPlayerView: NSView {
             item.state = abs(rate - currentRate) < 0.001 ? .on : .off
             menu.addItem(item)
         }
-        menu.addItem(.separator())
-        let hintItem = NSMenuItem(title: "键盘 ↑ / ↓ 调整", action: nil, keyEquivalent: "")
-        hintItem.isEnabled = false
-        menu.addItem(hintItem)
-
         let origin = NSPoint(x: 0, y: speedButton.bounds.height + 6)
         menu.popUp(positioning: nil, at: origin, in: speedButton)
     }
@@ -1191,7 +1380,7 @@ final class VideoPlayerView: NSView {
 
     var debugInfo: String {
         let current = player.currentTime().seconds
-        return "status=\(player.timeControlStatus.rawValue) rate=\(String(format: "%.2f", player.rate)) defaultRate=\(String(format: "%.2f", player.defaultRate)) duration=\(String(format: "%.2f", duration)) current=\(String(format: "%.2f", current.isFinite ? current : -1)) hasItem=\(player.currentItem != nil) mode=\(repeatControl.mode.title) volume=\(String(format: "%.2f", player.volume)) muted=\(isMuted)"
+        return "status=\(player.timeControlStatus.rawValue) rate=\(String(format: "%.2f", player.rate)) defaultRate=\(String(format: "%.2f", player.defaultRate)) duration=\(String(format: "%.2f", duration)) current=\(String(format: "%.2f", current.isFinite ? current : -1)) hasItem=\(player.currentItem != nil) kind=\(currentItem?.kind.displayName ?? "-") mode=\(repeatControl.mode.title) volume=\(String(format: "%.2f", player.volume)) muted=\(isMuted) zoom=\(String(format: "%.3f", videoZoom))"
     }
 
     func debugChangeRate(_ delta: Int) { changeRate(by: delta) }
@@ -1199,6 +1388,28 @@ final class VideoPlayerView: NSView {
     func debugStepFrame(_ direction: Int) { stepFrame(by: direction) }
     func debugSetVolume(_ value: Float) { applyVolume(value, fromSlider: true) }
     func debugToggleMute() { toggleMute() }
+    func debugAdjustVolume(_ delta: Float) { adjustVolume(by: delta) }
+
+    /// 自检：模拟 Ctrl + 滚轮（不按 Ctrl 时应被忽略），返回这次事件有没有被用于缩放
+    func debugScrollWheelZoom(delta: CGFloat, control: Bool, anchorFraction: CGPoint = CGPoint(x: 0.5, y: 0.5)) -> Bool {
+        let size = videoContainer.bounds.size
+        let point = NSPoint(x: size.width * anchorFraction.x, y: size.height * anchorFraction.y)
+        let inWindow = videoContainer.convert(point, to: nil)
+        let modifiers: NSEvent.ModifierFlags = control ? [.control] : []
+        return handleVideoZoomScroll(delta: delta, modifiers: modifiers, locationInWindow: inWindow)
+    }
+
+    /// 自检：光标不在画面区（比如在工具栏上）时 Ctrl + 滚轮不应缩放
+    func debugScrollWheelZoomOutside(delta: CGFloat) -> Bool {
+        let point = NSPoint(x: -20, y: -20)
+        let inWindow = videoContainer.convert(point, to: nil)
+        return handleVideoZoomScroll(delta: delta, modifiers: [.control], locationInWindow: inWindow)
+    }
+
+    var debugZoomInfo: String {
+        let layerFrame = playerLayer.frame
+        return "zoom=\(String(format: "%.3f", videoZoom)) offset=(\(Int(videoZoomOffset.x)),\(Int(videoZoomOffset.y))) layerFrame=(\(Int(layerFrame.minX)),\(Int(layerFrame.minY)),\(Int(layerFrame.width))x\(Int(layerFrame.height))) stage=\(Int(videoContainer.bounds.width))x\(Int(videoContainer.bounds.height)) audio=\(!audioArtwork.isHidden) audioCaption=\(audioCaption.stringValue)"
+    }
     func debugSetPlaybackMode(_ mode: PlaybackMode) { repeatControl.mode = mode; onChangePlaybackMode?(mode) }
     /// 模拟用鼠标点击第 index 个播放顺序图标，验证命中区域
     func debugClickRepeatSegment(_ index: Int) {
@@ -1229,6 +1440,58 @@ final class VideoPlayerView: NSView {
     }
 
     // MARK: 自检钩子（帧预览 / 画面区层级）
+
+    /// 自检：向画面区中心真实派发一次左键单击（走窗口事件分发），返回点击前后的播放状态。
+    /// 期望 after 与 before 相同——点画面不应切换播放。
+    func debugClickStageCenter() -> String {
+        let before = isPlaying
+        let gestures = videoContainer.gestureRecognizers.count
+        guard let window else { return "no-window gestures=\(gestures) before=\(before)" }
+        let keyBefore = window.isKeyWindow
+        let location = videoContainer.convert(
+            NSPoint(x: videoContainer.bounds.midX, y: videoContainer.bounds.midY),
+            to: nil
+        )
+        let hitName: String
+        if let content = window.contentView,
+           let hit = content.hitTest(content.convert(location, from: nil)) {
+            hitName = String(describing: type(of: hit))
+        } else {
+            hitName = "nil"
+        }
+        guard let down = NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: location,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ), let up = NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: location,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.04,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 0
+        ) else { return "no-event gestures=\(gestures) before=\(before)" }
+
+        window.sendEvent(down)
+        window.sendEvent(up)
+        return "hit=\(hitName) gestures=\(gestures) keyBefore=\(keyBefore) keyAfter=\(window.isKeyWindow) before=\(before) after=\(isPlaying)"
+    }
+
+    /// 自检：点一次播放按钮（走按钮自己的 target/action），返回点击前后按钮与播放器的状态
+    func debugClickPlayButton() -> String {
+        let before = playButton.isPlaying
+        playButton.performClick(nil)
+        return "before=\(before) afterButton=\(playButton.isPlaying) status=\(player.timeControlStatus.rawValue) rate=\(String(format: "%.2f", player.rate))"
+    }
 
     /// 模拟鼠标停在进度条的某个比例位置（0~1），nil 表示移开
     func debugHoverProgress(_ fraction: CGFloat?) {

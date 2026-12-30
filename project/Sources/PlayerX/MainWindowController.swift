@@ -5,9 +5,11 @@ final class MainWindowController: NSWindowController {
     // 数据
     private var images: [MediaItem] = []
     private var videos: [MediaItem] = []
+    private var audios: [MediaItem] = []
     private var mode: MediaKind = .image
     private var imageIndex = 0
     private var videoIndex = 0
+    private var audioIndex = 0
 
     // 播放顺序
     private var playbackMode: PlaybackMode = .defaultValue
@@ -95,6 +97,7 @@ final class MainWindowController: NSWindowController {
 
         emptyState.onOpenImage = { [weak self] in self?.openImagePanel() }
         emptyState.onOpenVideo = { [weak self] in self?.openVideoPanel() }
+        emptyState.onOpenAudio = { [weak self] in self?.openAudioPanel() }
         emptyState.onSetDefault = { [weak self] in self?.setAsDefaultHandler() }
         emptyState.onCheckUpdate = { [weak self] in self?.checkForUpdatesAction() }
 
@@ -151,12 +154,28 @@ final class MainWindowController: NSWindowController {
 
     // MARK: 状态
 
-    private var currentList: [MediaItem] { mode == .image ? images : videos }
+    private var currentList: [MediaItem] {
+        switch mode {
+        case .image: return images
+        case .video: return videos
+        case .audio: return audios
+        }
+    }
 
     private var currentIndex: Int {
-        get { mode == .image ? imageIndex : videoIndex }
+        get {
+            switch mode {
+            case .image: return imageIndex
+            case .video: return videoIndex
+            case .audio: return audioIndex
+            }
+        }
         set {
-            if mode == .image { imageIndex = newValue } else { videoIndex = newValue }
+            switch mode {
+            case .image: imageIndex = newValue
+            case .video: videoIndex = newValue
+            case .audio: audioIndex = newValue
+            }
         }
     }
 
@@ -164,6 +183,7 @@ final class MainWindowController: NSWindowController {
 
     @objc func openImagePanel() { presentPanel(for: .image) }
     @objc func openVideoPanel() { presentPanel(for: .video) }
+    @objc func openAudioPanel() { presentPanel(for: .audio) }
 
     private var debugAutoCancelPanelDelay: TimeInterval?
 
@@ -177,8 +197,17 @@ final class MainWindowController: NSWindowController {
         let panel = NSOpenPanel()
         panel.title = kind.openPanelTitle
         panel.prompt = "打开"
-        panel.message = kind == .image ? "选择图片，或选择包含图片的文件夹" : "选择视频，或选择包含视频的文件夹"
-        panel.allowedContentTypes = kind == .image ? [.image] : [.movie, .mpeg4Movie, .quickTimeMovie]
+        switch kind {
+        case .image:
+            panel.message = "选择图片，或选择包含图片的文件夹"
+            panel.allowedContentTypes = [.image]
+        case .video:
+            panel.message = "选择视频，或选择包含视频的文件夹"
+            panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
+        case .audio:
+            panel.message = "选择音频，或选择包含音频的文件夹"
+            panel.allowedContentTypes = [.mp3, .wav]
+        }
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
@@ -255,14 +284,16 @@ final class MainWindowController: NSWindowController {
             toast.show("没有找到可显示的文件", duration: 2.0)
             return
         }
-        let before = images.count + videos.count
+        let before = images.count + videos.count + audios.count
         install(items, preferredURL: urls.first(where: { !isDirectory($0) }), replace: false)
-        let added = images.count + videos.count - before
+        let added = images.count + videos.count + audios.count - before
         let imageCount = items.filter { $0.kind == .image }.count
-        let videoCount = items.count - imageCount
+        let videoCount = items.filter { $0.kind == .video }.count
+        let audioCount = items.filter { $0.kind == .audio }.count
         var parts: [String] = []
         if imageCount > 0 { parts.append("\(imageCount) 张图片") }
         if videoCount > 0 { parts.append("\(videoCount) 个视频") }
+        if audioCount > 0 { parts.append("\(audioCount) 首音频") }
         let message = added > 0 ? "已添加 " + parts.joined(separator: "、") : "这些文件已经在列表中了"
         toast.show(message, duration: 2.0)
     }
@@ -276,8 +307,13 @@ final class MainWindowController: NSWindowController {
         if replace {
             images = []
             videos = []
+            audios = []
         }
-        var seen = Set(images.map { $0.url.standardizedFileURL } + videos.map { $0.url.standardizedFileURL })
+        var seen = Set(
+            images.map { $0.url.standardizedFileURL }
+                + videos.map { $0.url.standardizedFileURL }
+                + audios.map { $0.url.standardizedFileURL }
+        )
         for item in items {
             let key = item.url.standardizedFileURL
             if seen.contains(key) { continue }
@@ -287,42 +323,60 @@ final class MainWindowController: NSWindowController {
                 images.append(item)
             case .video:
                 videos.append(item)
+            case .audio:
+                audios.append(item)
             }
         }
 
         // 列表始终按文件名排序（同名时再按完整路径），保证顺序稳定可预期
         images = MediaScanner.sortedByName(images)
         videos = MediaScanner.sortedByName(videos)
+        audios = MediaScanner.sortedByName(audios)
 
         var targetMode: MediaKind = mode
         if let preferredURL {
             let kind = MediaScanner.kind(for: preferredURL)
             if kind == .image && !images.isEmpty { targetMode = .image }
             if kind == .video && !videos.isEmpty { targetMode = .video }
+            if kind == .audio && !audios.isEmpty { targetMode = .audio }
         }
-        if (targetMode == .image && images.isEmpty) || (targetMode == .video && videos.isEmpty) {
-            targetMode = images.isEmpty ? .video : .image
+        if list(for: targetMode).isEmpty {
+            if !images.isEmpty {
+                targetMode = .image
+            } else if !videos.isEmpty {
+                targetMode = .video
+            } else if !audios.isEmpty {
+                targetMode = .audio
+            }
         }
         mode = targetMode
 
         // 优先定位到指定的文件；否则留在原来正在看的那个上（追加文件时不会跳走）
         let anchor = preferredURL?.standardizedFileURL ?? (replace ? nil : previousURL)
-        let list = targetMode == .image ? images : videos
+        let list = currentList
         if let anchor, let index = list.firstIndex(where: { $0.url.standardizedFileURL == anchor }) {
             currentIndex = index
         } else {
             currentIndex = 0
         }
 
-        if mode == .video { imageViewer.stopPlayback() } else { videoViewer.pause() }
+        if mode.isPlayable { imageViewer.stopPlayback() } else { videoViewer.pause() }
         updateSidebar()
         renderCurrentItem()
     }
 
     // MARK: 展示
 
+    private func list(for kind: MediaKind) -> [MediaItem] {
+        switch kind {
+        case .image: return images
+        case .video: return videos
+        case .audio: return audios
+        }
+    }
+
     private func updateSidebar() {
-        sidebar.setCounts(images: images.count, videos: videos.count)
+        sidebar.setCounts(images: images.count, videos: videos.count, audios: audios.count)
         sidebar.update(items: currentList, mode: mode, selectedIndex: currentIndex)
     }
 
@@ -361,7 +415,7 @@ final class MainWindowController: NSWindowController {
 
     private func switchMode(to newMode: MediaKind) {
         guard newMode != mode else { return }
-        if mode == .video { videoViewer.pause() }
+        if mode.isPlayable { videoViewer.pause() }
         if mode == .image { imageViewer.stopPlayback() }
         mode = newMode
         updateSidebar()
@@ -395,10 +449,13 @@ final class MainWindowController: NSWindowController {
         updateSidebar()
         if wrapped {
             let message: String
-            if mode == .image {
+            switch mode {
+            case .image:
                 message = delta > 0 ? "已经是最后一张，已回到第一张" : "已经是第一张，已回到最后一张"
-            } else {
+            case .video:
                 message = delta > 0 ? "已经是最后一个视频，已回到第一个视频" : "已经是第一个视频，已回到最后一个视频"
+            case .audio:
+                message = delta > 0 ? "已经是最后一首，已回到第一首" : "已经是第一首，已回到最后一首"
             }
             toast.show(message, duration: 3.0)
         }
@@ -421,7 +478,7 @@ final class MainWindowController: NSWindowController {
 
     /// 一个视频播到结尾：单一循环原地重播，循环两次播完两遍再走，其余直接走
     private func handleVideoEnded() {
-        guard mode == .video, !videos.isEmpty else { return }
+        guard mode.isPlayable, !currentList.isEmpty else { return }
 
         if playbackMode == .loopSingle {
             videoViewer.replay()
@@ -437,7 +494,7 @@ final class MainWindowController: NSWindowController {
     }
 
     private func advanceAfterVideoEnd() {
-        let count = videos.count
+        let count = currentList.count
         guard count > 0 else { return }
 
         var next = currentIndex
@@ -456,7 +513,7 @@ final class MainWindowController: NSWindowController {
             return
         }
 
-        videoIndex = next
+        currentIndex = next
         renderCurrentItem()
         updateSidebar()
     }
@@ -500,7 +557,7 @@ final class MainWindowController: NSWindowController {
     }
 
     private func stopPlaybackForRemoval() {
-        if mode == .video {
+        if mode.isPlayable {
             videoViewer.stop()
         } else {
             imageViewer.stopPlayback()
@@ -512,10 +569,10 @@ final class MainWindowController: NSWindowController {
         let list = currentList
         guard list.indices.contains(index) else { return }
 
-        if mode == .image {
-            images.remove(at: index)
-        } else {
-            videos.remove(at: index)
+        switch mode {
+        case .image: images.remove(at: index)
+        case .video: videos.remove(at: index)
+        case .audio: audios.remove(at: index)
         }
 
         let remaining = currentList
@@ -867,7 +924,7 @@ final class MainWindowController: NSWindowController {
             let alert = NSAlert()
             if result.mismatched.isEmpty {
                 alert.messageText = "已设为默认打开方式"
-                alert.informativeText = "以后双击图片或视频会用 PlayerX 打开。\n\n" + DefaultHandler.summaryLine()
+                alert.informativeText = "以后双击图片、视频或音频会用 PlayerX 打开。\n\n" + DefaultHandler.summaryLine()
             } else {
                 alert.messageText = "已设置 \(result.confirmed.count) 个格式，\(result.mismatched.count) 个被系统保留"
                 alert.informativeText = "这些格式仍由其他程序打开：\n"
@@ -882,8 +939,11 @@ final class MainWindowController: NSWindowController {
     // MARK: 菜单动作
 
     @objc func zoomToFitAction() {
-        guard mode == .image, !imageViewer.isHidden else { return }
-        imageViewer.zoomToFit()
+        if mode == .image, !imageViewer.isHidden {
+            imageViewer.zoomToFit()
+        } else if mode.isPlayable, !videoViewer.isHidden {
+            videoViewer.resetVideoZoom()
+        }
     }
 
     @objc func zoomActualSizeAction() {
@@ -892,17 +952,23 @@ final class MainWindowController: NSWindowController {
     }
 
     @objc func zoomInAction() {
-        guard mode == .image, !imageViewer.isHidden else { return }
-        imageViewer.zoomIn()
+        if mode == .image, !imageViewer.isHidden {
+            imageViewer.zoomIn()
+        } else if mode.isPlayable, !videoViewer.isHidden {
+            videoViewer.zoomVideo(by: 1.25)
+        }
     }
 
     @objc func zoomOutAction() {
-        guard mode == .image, !imageViewer.isHidden else { return }
-        imageViewer.zoomOut()
+        if mode == .image, !imageViewer.isHidden {
+            imageViewer.zoomOut()
+        } else if mode.isPlayable, !videoViewer.isHidden {
+            videoViewer.zoomVideo(by: 1 / 1.25)
+        }
     }
 
     @objc func togglePlaybackAction() {
-        if mode == .video {
+        if mode.isPlayable {
             videoViewer.togglePlay()
         } else {
             step(1)
@@ -919,36 +985,40 @@ final class MainWindowController: NSWindowController {
         if flags.contains(.command) || flags.contains(.control) || flags.contains(.option) { return false }
 
         switch event.keyCode {
-        case 123: // ← 视频：暂停时逐帧后退，播放时快退 10 秒；图片：上一张
+        case 123: // ← 视频：暂停时逐帧后退，播放时快退 10 秒；音频：快退 10 秒；图片：上一张
             if mode == .video {
                 if videoViewer.isPlaying {
                     videoViewer.seek(by: -10)
                 } else {
                     videoViewer.stepFrame(by: -1)
                 }
+            } else if mode == .audio {
+                videoViewer.seek(by: -10)
             } else {
                 step(-1)
             }
             return true
-        case 124: // → 视频：暂停时逐帧前进，播放时快进 10 秒；图片：下一张
+        case 124: // → 视频：暂停时逐帧前进，播放时快进 10 秒；音频：快进 10 秒；图片：下一张
             if mode == .video {
                 if videoViewer.isPlaying {
                     videoViewer.seek(by: 10)
                 } else {
                     videoViewer.stepFrame(by: 1)
                 }
+            } else if mode == .audio {
+                videoViewer.seek(by: 10)
             } else {
                 step(1)
             }
             return true
-        case 125: // ↓
-            if mode == .video { videoViewer.changeRate(by: -1) }
+        case 125: // ↓ 音量减
+            if mode.isPlayable { videoViewer.adjustVolume(by: -VideoPlayerView.volumeStep) }
             return true
-        case 126: // ↑
-            if mode == .video { videoViewer.changeRate(by: 1) }
+        case 126: // ↑ 音量加
+            if mode.isPlayable { videoViewer.adjustVolume(by: VideoPlayerView.volumeStep) }
             return true
         case 49: // space
-            if mode == .video {
+            if mode.isPlayable {
                 videoViewer.togglePlay()
             } else {
                 step(1)
@@ -977,7 +1047,7 @@ final class MainWindowController: NSWindowController {
     }
 
     var debugSummary: String {
-        "mode=\(mode.displayName) images=\(images.count) videos=\(videos.count) index=\(currentIndex) sidebarVisible=\(sidebarVisible) current=\(currentList.indices.contains(currentIndex) ? currentList[currentIndex].name : "-")"
+        "mode=\(mode.displayName) images=\(images.count) videos=\(videos.count) audios=\(audios.count) index=\(currentIndex) sidebarVisible=\(sidebarVisible) current=\(currentList.indices.contains(currentIndex) ? currentList[currentIndex].name : "-")"
     }
 
     func debugSelect(index: Int) {

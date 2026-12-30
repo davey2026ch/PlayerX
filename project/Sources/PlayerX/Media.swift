@@ -6,10 +6,34 @@ import ImageIO
 enum MediaKind {
     case image
     case video
+    case audio
 
-    var displayName: String { self == .image ? "图片" : "视频" }
-    var listTitle: String { self == .image ? "图片列表" : "视频列表" }
-    var openPanelTitle: String { self == .image ? "打开图片" : "打开视频" }
+    var displayName: String {
+        switch self {
+        case .image: return "图片"
+        case .video: return "视频"
+        case .audio: return "音频"
+        }
+    }
+
+    var listTitle: String {
+        switch self {
+        case .image: return "图片列表"
+        case .video: return "视频列表"
+        case .audio: return "音频列表"
+        }
+    }
+
+    var openPanelTitle: String {
+        switch self {
+        case .image: return "打开图片"
+        case .video: return "打开视频"
+        case .audio: return "打开音频"
+        }
+    }
+
+    /// 视频和音频都用播放器播放（空格暂停、方向键快进等）
+    var isPlayable: Bool { self != .image }
 }
 
 struct MediaItem: Equatable {
@@ -47,14 +71,28 @@ enum MediaScanner {
         "mp4", "m4v", "mov"
     ]
 
+    static let audioExtensions: Set<String> = [
+        "mp3", "wav"
+    ]
+
+    static func extensions(for kind: MediaKind) -> Set<String> {
+        switch kind {
+        case .image: return imageExtensions
+        case .video: return videoExtensions
+        case .audio: return audioExtensions
+        }
+    }
+
     static func kind(for url: URL) -> MediaKind {
         let ext = url.pathExtension.lowercased()
-        return videoExtensions.contains(ext) ? .video : .image
+        if videoExtensions.contains(ext) { return .video }
+        if audioExtensions.contains(ext) { return .audio }
+        return .image
     }
 
     static func isSupported(_ url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
-        return imageExtensions.contains(ext) || videoExtensions.contains(ext)
+        return imageExtensions.contains(ext) || videoExtensions.contains(ext) || audioExtensions.contains(ext)
     }
 
     /// 按文件名自然排序（中文、数字按人习惯比较；同名时再按完整路径）
@@ -75,7 +113,7 @@ enum MediaScanner {
     }
 
     static func items(in folder: URL, kind: MediaKind) -> [MediaItem] {
-        let allowed = kind == .image ? imageExtensions : videoExtensions
+        let allowed = extensions(for: kind)
         let keys: [URLResourceKey] = [.isRegularFileKey]
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: folder,
@@ -84,7 +122,7 @@ enum MediaScanner {
         ) else { return [] }
 
         return contents
-            .filter { $0.pathExtension.lowercased() == $0.pathExtension.lowercased() && allowed.contains($0.pathExtension.lowercased()) }
+            .filter { allowed.contains($0.pathExtension.lowercased()) }
             .filter { (try? $0.resourceValues(forKeys: Set(keys)).isRegularFile) ?? false }
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
             .map { MediaItem(url: $0, kind: kind) }
@@ -133,10 +171,13 @@ enum MediaScanner {
             if isDirectory.boolValue {
                 let images = items(in: url, kind: .image)
                 let videos = items(in: url, kind: .video)
-                if images.isEmpty && !videos.isEmpty {
-                    result.append(contentsOf: videos)
-                } else if !images.isEmpty {
+                let audios = items(in: url, kind: .audio)
+                if !images.isEmpty {
                     result.append(contentsOf: images)
+                } else if !videos.isEmpty {
+                    result.append(contentsOf: videos)
+                } else if !audios.isEmpty {
+                    result.append(contentsOf: audios)
                 }
             } else if isSupported(url) {
                 result.append(MediaItem(url: url, kind: kind(for: url)))

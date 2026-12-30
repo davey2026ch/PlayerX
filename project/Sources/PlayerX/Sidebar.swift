@@ -143,6 +143,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let tabsContainer = NSView()
     private let imageTab: TabButton
     private let videoTab: TabButton
+    private let audioTab: TabButton
     private let tableScroll = NSScrollView()
     private let tableView = PlaylistTableView()
     private let emptyLabel = NSTextField(wrappingLabelWithString: "还没有内容\n把文件或文件夹拖进来")
@@ -164,6 +165,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     override init(frame frameRect: NSRect) {
         imageTab = TabButton(title: "图片", target: nil, action: nil)
         videoTab = TabButton(title: "视频", target: nil, action: nil)
+        audioTab = TabButton(title: "音频", target: nil, action: nil)
         super.init(frame: frameRect)
         setup()
     }
@@ -185,7 +187,9 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         imageTab.isSelected = true
         videoTab.target = self
         videoTab.action = #selector(selectVideoTab)
-        for tab in [imageTab, videoTab] {
+        audioTab.target = self
+        audioTab.action = #selector(selectAudioTab)
+        for tab in [imageTab, videoTab, audioTab] {
             tab.translatesAutoresizingMaskIntoConstraints = false
             tabsContainer.addSubview(tab)
             tab.topAnchor.constraint(equalTo: tabsContainer.topAnchor, constant: 3).isActive = true
@@ -194,8 +198,10 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         NSLayoutConstraint.activate([
             imageTab.leadingAnchor.constraint(equalTo: tabsContainer.leadingAnchor, constant: 3),
             videoTab.leadingAnchor.constraint(equalTo: imageTab.trailingAnchor),
-            videoTab.trailingAnchor.constraint(equalTo: tabsContainer.trailingAnchor, constant: -3),
-            imageTab.widthAnchor.constraint(equalTo: videoTab.widthAnchor)
+            audioTab.leadingAnchor.constraint(equalTo: videoTab.trailingAnchor),
+            audioTab.trailingAnchor.constraint(equalTo: tabsContainer.trailingAnchor, constant: -3),
+            imageTab.widthAnchor.constraint(equalTo: videoTab.widthAnchor),
+            videoTab.widthAnchor.constraint(equalTo: audioTab.widthAnchor)
         ])
 
         tableView.style = .plain
@@ -260,9 +266,10 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     // MARK: 对外接口
 
-    func setCounts(images: Int, videos: Int) {
+    func setCounts(images: Int, videos: Int, audios: Int) {
         imageTab.counts = images
         videoTab.counts = videos
+        audioTab.counts = audios
     }
 
     /// 顶部的「图片 / 视频」分栏在窗口坐标系里的范围（窗口拖动条要绕开，否则点不动分栏）
@@ -279,11 +286,12 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
         imageTab.isSelected = (mode == .image)
         videoTab.isSelected = (mode == .video)
+        audioTab.isSelected = (mode == .audio)
 
         if needsReload {
             tableView.reloadData()
         }
-        emptyLabel.stringValue = mode == .image ? "还没有图片\n把文件或文件夹拖进来" : "还没有视频\n把文件或文件夹拖进来"
+        emptyLabel.stringValue = "还没有\(mode.displayName)\n把文件或文件夹拖进来"
         emptyLabel.isHidden = !items.isEmpty
         footerLabel.stringValue = items.isEmpty ? "" : "\(items.count) 个文件"
         footerLabel.isHidden = items.isEmpty
@@ -371,6 +379,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         currentMode = .image
         imageTab.isSelected = true
         videoTab.isSelected = false
+        audioTab.isSelected = false
         onModeChange?(.image)
     }
 
@@ -379,7 +388,17 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         currentMode = .video
         imageTab.isSelected = false
         videoTab.isSelected = true
+        audioTab.isSelected = false
         onModeChange?(.video)
+    }
+
+    @objc private func selectAudioTab() {
+        guard currentMode != .audio else { return }
+        currentMode = .audio
+        imageTab.isSelected = false
+        videoTab.isSelected = false
+        audioTab.isSelected = true
+        onModeChange?(.audio)
     }
 
     // MARK: 表格

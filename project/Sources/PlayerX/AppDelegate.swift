@@ -119,9 +119,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openVideo.target = controller
         fileMenu.addItem(openVideo)
 
+        let openAudio = NSMenuItem(title: "打开音频…", action: #selector(MainWindowController.openAudioPanel), keyEquivalent: "o")
+        openAudio.keyEquivalentModifierMask = [.command, .option]
+        openAudio.target = controller
+        fileMenu.addItem(openAudio)
+
         fileMenu.addItem(.separator())
 
-        let defaultItem = NSMenuItem(title: "设为默认的图片 / 视频打开方式", action: #selector(MainWindowController.setAsDefaultHandler), keyEquivalent: "")
+        let defaultItem = NSMenuItem(title: "设为默认的图片 / 视频 / 音频打开方式", action: #selector(MainWindowController.setAsDefaultHandler), keyEquivalent: "")
         defaultItem.target = controller
         fileMenu.addItem(defaultItem)
 
@@ -137,10 +142,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let playMenu = NSMenu(title: "播放")
         playMenuItem.submenu = playMenu
 
-        let playPause = NSMenuItem(title: "播放 / 暂停", action: #selector(MainWindowController.togglePlaybackAction), keyEquivalent: "")
-        playPause.target = controller
-        playMenu.addItem(playPause)
-
         let prevItem = NSMenuItem(title: "上一个 / 上一张", action: #selector(MainWindowController.previousItemAction), keyEquivalent: "[")
         prevItem.target = controller
         playMenu.addItem(prevItem)
@@ -150,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         playMenu.addItem(nextItem)
 
         playMenu.addItem(.separator())
-        let hintItem = NSMenuItem(title: "← → 播放时快退 / 快进 10 秒，暂停时逐帧　↑ ↓ 倍速", action: nil, keyEquivalent: "")
+        let hintItem = NSMenuItem(title: "← → 播放时快退 / 快进 10 秒，暂停时逐帧　↑ ↓ 音量　Ctrl+滚轮 缩放画面", action: nil, keyEquivalent: "")
         hintItem.isEnabled = false
         playMenu.addItem(hintItem)
 
